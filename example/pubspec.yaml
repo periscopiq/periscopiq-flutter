@@ -1,0 +1,16 @@
+name: periscopiq_flutter_example
+publish_to: none
+description: Demonstrates the Periscopiq Flutter SDK in Zero-ID and Cohort modes.
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+  flutter: ">=3.19.0"
+dependencies:
+  flutter:
+    sdk: flutter
+  periscopiq_flutter:
+    path: ..
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
