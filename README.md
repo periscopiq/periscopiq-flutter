@@ -1,30 +1,56 @@
-# Periscopiq Flutter SDK
+# PeriscopIQ Flutter SDK
 
-`periscopiq_flutter` is a Flutter SDK for iOS, Android, and web. It has no Dart package runtime
-dependencies beyond the Flutter SDK; native and browser HTTP transports use platform libraries.
-Events, retries, session state, and cohort hashes stay in memory.
+Flutter SDK (iOS, Android, web) for PeriscopIQ, a privacy-first app analytics service.
+It defaults to **Zero-ID** mode (no user or device identifier is sent) and offers an optional
+**Anonymous Cohort** mode. Events, retries, session state, and cohort hashes are kept in memory only.
+The package has no Dart dependencies beyond the Flutter SDK.
 
-The API and privacy contract are in [`docs/sdk/spec.md`](../../docs/sdk/spec.md). Package-specific
-integration and privacy notes are in [`docs/sdk/flutter.md`](../../docs/sdk/flutter.md). The
-`example/` app demonstrates both Zero-ID and Anonymous Cohort modes. It defaults to capture-only
-until configured with an app ID and write-only ingest key.
+> Status: early (0.1.0). Not yet published to pub.dev; install from git.
 
-## Run checks locally
+## Install
+
+```yaml
+dependencies:
+  periscopiq_flutter:
+    git:
+      url: https://github.com/periscopiq/periscopiq-flutter.git
+```
+
+## Usage
+
+```dart
+import 'package:periscopiq_flutter/periscopiq_flutter.dart';
+
+final analytics = Periscopiq.instance;
+
+analytics.configure(const AnalyticsOptions(
+  appId: 'YOUR_APP_ID',
+  appVersion: '1.0.0',
+  ingestKey: 'YOUR_WRITE_ONLY_INGEST_KEY',
+  deviceClass: DeviceClass.phone,
+));
+
+analytics.view('Home');
+analytics.feature('export');
+```
+
+Use `privacyMode: PrivacyMode.cohort` (with a `cohortIdentifier`) for Anonymous Cohort mode.
+The `example/` app demonstrates both modes and runs capture-only until an app ID and key are given.
+
+Documentation: https://docs.periscopiq.com
+
+## Development
 
 ```sh
-cd sdks/flutter
-flutter pub get --offline
+flutter pub get
 dart format --set-exit-if-changed .
 flutter analyze
 flutter test
 ```
 
-`test/conformance_test.dart` reads `packages/conformance/scenarios.json` and the shared
-`packages/schemas/fixtures/` directly from the repository. It makes no network requests.
+`test/conformance_test.dart` runs protocol scenarios and wire fixtures vendored from the
+PeriscopIQ monorepo in `conformance/`. It makes no network requests.
 
-## Publishing
+## License
 
-Publishing is disabled until the repository variable `PUB_DEV_PUBLISH_ENABLED` is set to `true`.
-The manually dispatched workflow also requires the owner-managed `PUB_DEV_TOKEN` secret and runs
-only from `main`. Configure the pub.dev publisher, and install the
-token before enabling it. The workflow performs `dart pub publish --dry-run` before publishing.
+MIT, see [LICENSE](LICENSE).

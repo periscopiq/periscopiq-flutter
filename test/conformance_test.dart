@@ -14,7 +14,7 @@ void main() {
     () async {
       final shared = jsonDecode(
         await File(
-          '../../packages/conformance/scenarios.json',
+          'conformance/scenarios.json',
         ).readAsString(),
       ) as Map<String, dynamic>;
       final scenarios =
@@ -242,7 +242,7 @@ void _assertRequest(_RecordedRequest request) {
 }
 
 Future<Map<String, dynamic>> _fixture(String path) async => jsonDecode(
-      await File('../../packages/schemas/fixtures/$path').readAsString(),
+      await File('conformance/fixtures/$path').readAsString(),
     ) as Map<String, dynamic>;
 
 class _TransportFailure {
