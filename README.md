@@ -39,6 +39,19 @@ The `example/` app demonstrates both modes and runs capture-only until an app ID
 
 Documentation: https://docs.periscopiq.com
 
+## Store privacy labels (draft — pending legal review)
+
+This is the PeriscopIQ Flutter SDK contribution only; include the app's own data
+practices separately and confirm the final labels with legal counsel.
+
+- **Apple:** Product Interaction; Diagnostics only when enabled. Data Not Linked
+  to You; not used for tracking; no App Tracking Transparency prompt.
+- **Google Play:** App activity → App interactions; Diagnostics only when
+  enabled. Collected, not shared.
+
+See the [Apple privacy-label guidance](https://docs.periscopiq.com/privacy/privacy-labels/)
+and [Google Play data-safety guidance](https://docs.periscopiq.com/privacy/google-play-data-safety/).
+
 ## Development
 
 ```sh
