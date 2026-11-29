@@ -24,13 +24,16 @@ import 'package:periscopiq_flutter/periscopiq_flutter.dart';
 final analytics = Periscopiq.instance;
 
 analytics.configure(const AnalyticsOptions(
-  appId: 'YOUR_APP_ID',
+  appId: 'app_YOUR_APP_ID',
   appVersion: '1.0.0',
   ingestKey: 'YOUR_WRITE_ONLY_INGEST_KEY',
   deviceClass: DeviceClass.phone,
+  preConsentCollection: PreConsentCollection.none,
 ));
 
-analytics.view('Home');
+// Call after the host app has obtained any consent it requires.
+analytics.enableCollection();
+analytics.view('page.home');
 analytics.feature('export');
 ```
 
@@ -44,10 +47,16 @@ Documentation: https://docs.periscopiq.com
 This is the PeriscopIQ Flutter SDK contribution only; include the app's own data
 practices separately and confirm the final labels with legal counsel.
 
-- **Apple:** Product Interaction; Diagnostics only when enabled. Data Not Linked
-  to You; not used for tracking; no App Tracking Transparency prompt.
-- **Google Play:** App activity → App interactions; Diagnostics only when
-  enabled. Collected, not shared.
+- **Apple (Zero-ID mode):** Product Interaction; Diagnostics only if the host
+  app separately forwards the SDK's diagnostic callbacks. Not Linked to You;
+  not used for tracking.
+- **Google Play (Zero-ID mode):** App interactions; Diagnostics only if the
+  host app separately forwards the SDK's diagnostic callbacks. Not shared; no
+  device or advertising identifiers.
+
+These draft labels describe Zero-ID mode. Cohort mode sends a stable
+`cohortHash` derived from the app-provided cohort identifier; have legal counsel
+determine its disclosure separately before enabling that mode.
 
 See the [Apple privacy-label guidance](https://docs.periscopiq.com/privacy/privacy-labels/)
 and [Google Play data-safety guidance](https://docs.periscopiq.com/privacy/google-play-data-safety/).

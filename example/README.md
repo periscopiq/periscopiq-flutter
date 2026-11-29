@@ -1,4 +1,4 @@
-# Periscopiq Flutter sample
+# PeriscopIQ Flutter sample
 
 This Flutter app demonstrates Zero-ID and Anonymous Cohort event collection, lifecycle flushes,
 and automatic views from static route names. It includes iOS, Android, and web runners. Without
@@ -21,5 +21,5 @@ flutter run -d chrome \
 
 For Cohort mode, supply the host application's approved app-scoped identifier source through
 `PERISCOPIQ_COHORT_IDENTIFIER`. Do not use a management credential or put personal data in event
-names or parameters. The sample's static platform context is for demonstration; configure the
-actual coarse context for your app.
+names or parameters. The sample fixes the device class to phone; choose the appropriate device
+class for your app.

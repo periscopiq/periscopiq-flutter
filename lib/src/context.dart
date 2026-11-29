@@ -36,10 +36,11 @@ class PlatformContext {
             TargetPlatform.linux => PlatformName.linux,
             TargetPlatform.fuchsia => PlatformName.other,
           };
-    final resolvedLocale = locale ??
-        normalizeDeviceLocale(
-          WidgetsBinding.instance.platformDispatcher.locale,
-        );
+    final resolvedLocale = locale == null
+        ? normalizeDeviceLocale(
+            WidgetsBinding.instance.platformDispatcher.locale,
+          )
+        : normalizeLocaleTag(locale);
     final resolvedOsMajor =
         osMajor ?? (kIsWeb ? 0 : platform_version.majorVersion());
     if (resolvedOsMajor < 0 || resolvedOsMajor > 999) {
@@ -69,9 +70,39 @@ class PlatformContext {
 String normalizeDeviceLocale(Locale locale) {
   final language = locale.languageCode.toLowerCase();
   if (!RegExp(r'^[a-z]{2,3}$').hasMatch(language)) return 'und';
+  final parts = <String>[language];
+  final script = locale.scriptCode;
+  if (script != null && RegExp(r'^[A-Za-z]{4}$').hasMatch(script)) {
+    parts.add('${script[0].toUpperCase()}${script.substring(1).toLowerCase()}');
+  }
   final region = locale.countryCode?.toUpperCase();
   if (region != null && RegExp(r'^[A-Z]{2}$').hasMatch(region)) {
-    return '$language-$region';
+    parts.add(region);
   }
-  return language;
+  return parts.join('-');
+}
+
+String normalizeLocaleTag(String locale) {
+  final parts = locale.split('-');
+  if (parts.isEmpty || !RegExp(r'^[A-Za-z]{2,3}$').hasMatch(parts.first)) {
+    throw ArgumentError.value(locale, 'locale');
+  }
+
+  final normalized = <String>[parts.first.toLowerCase()];
+  var index = 1;
+  if (index < parts.length && RegExp(r'^[A-Za-z]{4}$').hasMatch(parts[index])) {
+    final script = parts[index];
+    normalized
+        .add('${script[0].toUpperCase()}${script.substring(1).toLowerCase()}');
+    index++;
+  }
+  if (index < parts.length && RegExp(r'^[A-Za-z]{2}$').hasMatch(parts[index])) {
+    normalized.add(parts[index].toUpperCase());
+    index++;
+  } else if (index < parts.length &&
+      RegExp(r'^\d{3}$').hasMatch(parts[index])) {
+    index++;
+  }
+  if (index != parts.length) throw ArgumentError.value(locale, 'locale');
+  return normalized.join('-');
 }

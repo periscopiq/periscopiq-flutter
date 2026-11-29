@@ -34,7 +34,13 @@ class _WebTransport implements IngestTransport {
       (_) => throw const FormatException('Ingest transport failed'),
     );
     request.send(body);
-    return Future.any([completed, failed]).timeout(const Duration(seconds: 20));
+    try {
+      return await Future.any([completed, failed])
+          .timeout(const Duration(seconds: 20));
+    } on Object {
+      request.abort();
+      rethrow;
+    }
   }
 }
 

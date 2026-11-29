@@ -15,6 +15,7 @@ const _maxBatchBytes = 64 * 1024;
 const _maxEvents = 100;
 const _maxQueueBatches = 10;
 const _maxAttempts = 5;
+const _maxRetryAfter = Duration(seconds: 30);
 const _namePattern = r'^[a-z][a-z0-9_.]{0,63}$';
 const _semverPattern =
     r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$';
@@ -176,6 +177,7 @@ class Periscopiq with WidgetsBindingObserver {
   Future<void>? _draining;
   _ActiveSession? _session;
   int _effectiveBatchSize = 0;
+  int _generation = 0;
   bool _optedOut = false;
   bool _stopped = false;
   bool _collectionEnabled = true;
@@ -189,6 +191,7 @@ class Periscopiq with WidgetsBindingObserver {
 
   void configure(AnalyticsOptions options) {
     _validateOptions(options);
+    _generation++;
     _detachLifecycle();
     _buffer.clear();
     _queue.clear();
@@ -254,6 +257,9 @@ class Periscopiq with WidgetsBindingObserver {
         options.privacyMode != PrivacyMode.cohort) {
       throw ArgumentError('cohortIdentifier is available only in Cohort mode.');
     }
+    if (options.cohortIdentifier != null) {
+      _validateCohortIdentifier(options.cohortIdentifier!);
+    }
     if (options.previousAppVersion != null &&
         !RegExp(_semverPattern).hasMatch(options.previousAppVersion!)) {
       throw ArgumentError.value(
@@ -266,11 +272,26 @@ class Periscopiq with WidgetsBindingObserver {
     }
   }
 
+  void _validateCohortIdentifier(String identifier) {
+    if (identifier.isEmpty || identifier.length > 256) {
+      throw ArgumentError(
+        'cohortIdentifier must be between 1 and 256 UTF-8 bytes.',
+      );
+    }
+    final length = utf8.encode(identifier).length;
+    if (length > 256) {
+      throw ArgumentError(
+        'cohortIdentifier must be between 1 and 256 UTF-8 bytes.',
+      );
+    }
+  }
+
   void setUserIdentifier(String? identifier) {
     final options = _requireOptions();
     if (options.privacyMode != PrivacyMode.cohort) {
       throw StateError('setUserIdentifier is available only in Cohort mode.');
     }
+    if (identifier != null) _validateCohortIdentifier(identifier);
     _cohortIdentifier =
         identifier ?? '${_context!.platform.name}:${options.appVersion}';
   }
@@ -306,7 +327,7 @@ class Periscopiq with WidgetsBindingObserver {
   }
 
   void info(String name, Object value, {int? ts}) {
-    if (!_collectionEnabled || _optedOut) return;
+    if (!_collectionEnabled || _optedOut || _stopped) return;
     final session = _session;
     final validValue = value is bool ||
         (value is String &&
@@ -336,7 +357,9 @@ class Periscopiq with WidgetsBindingObserver {
         )) {
       throw ArgumentError('Invalid experiment key or variants.');
     }
-    if (!_collectionEnabled || _optedOut) return _randomVariant(variants);
+    if (!_collectionEnabled || _optedOut || _stopped) {
+      return _randomVariant(variants);
+    }
     final previous = _variants[experimentKey];
     if (previous != null) return previous;
     final selected = options.privacyMode == PrivacyMode.cohort
@@ -395,7 +418,7 @@ class Periscopiq with WidgetsBindingObserver {
     bool allowReserved = false,
   }) {
     _requireOptions();
-    if (!_collectionEnabled || _optedOut) return null;
+    if (!_collectionEnabled || _optedOut || _stopped) return null;
     if (!RegExp(_namePattern).hasMatch(name) ||
         (name.startsWith('app.') && !allowReserved) ||
         !_validParams(options.params)) {
@@ -449,7 +472,7 @@ class Periscopiq with WidgetsBindingObserver {
 
   void _appendEvent(Map<String, Object?> event) {
     final options = _requireOptions();
-    if (!_collectionEnabled || _optedOut) return;
+    if (!_collectionEnabled || _optedOut || _stopped) return;
     _buffer.add(event);
     final maxBuffered = options.batchSize * _maxQueueBatches;
     if (_buffer.length > maxBuffered) {
@@ -532,10 +555,15 @@ class Periscopiq with WidgetsBindingObserver {
   }
 
   Future<void> _drainQueue() async {
-    while (_queue.isNotEmpty && !_optedOut && !_stopped) {
+    final generation = _generation;
+    while (_queue.isNotEmpty &&
+        !_optedOut &&
+        !_stopped &&
+        generation == _generation) {
       final batch = _queue.first;
       final body = _bodyFor(batch.events);
-      final result = await _send(batch, body);
+      final result = await _send(batch, body, generation);
+      if (generation != _generation) return;
       if (_queue.isEmpty || !identical(_queue.first, batch)) continue;
       if (result == _SendResult.split) {
         _queue.removeAt(0);
@@ -557,20 +585,33 @@ class Periscopiq with WidgetsBindingObserver {
     }
   }
 
-  Future<_SendResult> _send(_PendingBatch batch, String body) async {
+  Future<_SendResult> _send(
+    _PendingBatch batch,
+    String body,
+    int generation,
+  ) async {
     final options = _requireOptions();
-    final key = batch.idempotencyKey ??= _uuid();
+    String key;
+    try {
+      key = batch.idempotencyKey ??= _uuid();
+    } on Object {
+      _diagnose('idempotency_key_error');
+      return _SendResult.dropped;
+    }
     if (!RegExp(
       r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
       caseSensitive: false,
     ).hasMatch(key)) {
-      throw StateError(
-          'The UUID generator returned an invalid idempotency key.');
+      _diagnose('invalid_idempotency_key');
+      return _SendResult.dropped;
     }
     for (var attempt = 1; attempt <= _maxAttempts; attempt++) {
-      if (_optedOut || _stopped) return _SendResult.dropped;
+      if (generation != _generation || _optedOut || _stopped) {
+        return _SendResult.dropped;
+      }
+      final TransportResponse response;
       try {
-        final response = await _transport.post(
+        response = await _transport.post(
           Uri.parse(options.endpoint),
           headers: {
             'authorization': 'Bearer ${options.ingestKey}',
@@ -579,39 +620,47 @@ class Periscopiq with WidgetsBindingObserver {
           },
           body: body,
         );
-        if (response.statusCode == 202) return _SendResult.acknowledged;
-        if (response.statusCode == 401) {
-          _stopped = true;
-          _buffer.clear();
-          _diagnose('unauthorized');
-          return _SendResult.dropped;
-        }
-        if (response.statusCode == 413) {
-          if (batch.events.length > 1) return _SendResult.split;
-          _stopped = true;
-          _diagnose('payload_too_large');
-          return _SendResult.dropped;
-        }
-        if (response.statusCode == 429 || response.statusCode >= 500) {
-          if (attempt < _maxAttempts) {
-            await _delay(
-              response.statusCode == 429
-                  ? _retryAfter(response) ?? _retryDelay(attempt)
-                  : _retryDelay(attempt),
-            );
-            continue;
-          }
-        }
-        _diagnose('batch_dropped');
-        return _SendResult.dropped;
-      } on Exception {
+      } on Object {
+        if (generation != _generation) return _SendResult.dropped;
         if (attempt < _maxAttempts) {
-          await _delay(_retryDelay(attempt));
+          if (!await _waitBeforeRetry(_retryDelay(attempt))) {
+            return _SendResult.dropped;
+          }
           continue;
         }
         _diagnose('batch_dropped');
         return _SendResult.dropped;
       }
+      if (generation != _generation) return _SendResult.dropped;
+      if (response.statusCode == 202) return _SendResult.acknowledged;
+      if (response.statusCode == 401) {
+        _stopped = true;
+        _buffer.clear();
+        _queue.clear();
+        _diagnose('unauthorized');
+        return _SendResult.dropped;
+      }
+      if (response.statusCode == 413) {
+        if (batch.events.length > 1) return _SendResult.split;
+        _stopped = true;
+        _buffer.clear();
+        _queue.clear();
+        _diagnose('payload_too_large');
+        return _SendResult.dropped;
+      }
+      if (response.statusCode == 429 || response.statusCode >= 500) {
+        if (attempt < _maxAttempts) {
+          final waited = await _waitBeforeRetry(
+            response.statusCode == 429
+                ? _retryAfter(response) ?? _retryDelay(attempt)
+                : _retryDelay(attempt),
+          );
+          if (!waited) return _SendResult.dropped;
+          continue;
+        }
+      }
+      _diagnose('batch_dropped');
+      return _SendResult.dropped;
     }
     return _SendResult.dropped;
   }
@@ -621,20 +670,35 @@ class Periscopiq with WidgetsBindingObserver {
     if (value == null) return null;
     final seconds = num.tryParse(value);
     if (seconds != null && seconds >= 0) {
+      if (seconds >= _maxRetryAfter.inSeconds) return _maxRetryAfter;
       return Duration(milliseconds: (seconds * 1000).round());
     }
     final date = DateTime.tryParse(value)?.toUtc() ?? _parseHttpDate(value);
     if (date == null) return null;
     final difference = date.difference(_clock().toUtc());
-    return difference.isNegative ? Duration.zero : difference;
+    if (difference.isNegative) return Duration.zero;
+    return difference > _maxRetryAfter ? _maxRetryAfter : difference;
   }
 
   Duration _retryDelay(int attempt) {
     final maximumMs = min(500 * (1 << (attempt - 1)), 30000);
-    return Duration(milliseconds: (_randomValue() * maximumMs).floor());
+    final value = _randomValue();
+    if (!value.isFinite || value < 0 || value > 1) return Duration.zero;
+    return Duration(milliseconds: (value * maximumMs).floor());
+  }
+
+  Future<bool> _waitBeforeRetry(Duration duration) async {
+    try {
+      await _delay(duration);
+      return true;
+    } on Object {
+      _diagnose('retry_delay_error');
+      return false;
+    }
   }
 
   void optOut() {
+    _generation++;
     _optedOut = true;
     _buffer.clear();
     _queue.clear();
@@ -745,7 +809,8 @@ class Periscopiq with WidgetsBindingObserver {
     if (session == null ||
         _options == null ||
         !_collectionEnabled ||
-        _optedOut) {
+        _optedOut ||
+        _stopped) {
       return;
     }
     final durationSeconds =
@@ -780,7 +845,12 @@ class Periscopiq with WidgetsBindingObserver {
   int _nowSeconds() => (_clock().millisecondsSinceEpoch ~/ 60000) * 60;
 
   void _diagnose(String code) {
-    if (_options?.debug == true) _onDiagnostic?.call(code);
+    if (_options?.debug != true) return;
+    try {
+      _onDiagnostic?.call(code);
+    } on Object {
+      // A diagnostic callback must not interrupt collection or host-app work.
+    }
   }
 
   AnalyticsOptions _requireOptions() {
@@ -798,10 +868,13 @@ class Periscopiq with WidgetsBindingObserver {
   }
 
   void dispose() {
+    _generation++;
     _detachLifecycle();
+    _stopped = true;
     _options = null;
     _context = null;
     _cohortIdentifier = null;
+    _session = null;
     _buffer.clear();
     _queue.clear();
     _variants.clear();

@@ -25,6 +25,7 @@ class _ExampleAppState extends State<ExampleApp> {
   final analytics = Periscopiq.instance;
   PrivacyMode mode = PrivacyMode.zeroId;
   int recorded = 0;
+  bool collectionEnabled = false;
 
   @override
   void initState() {
@@ -40,6 +41,7 @@ class _ExampleAppState extends State<ExampleApp> {
         ingestKey: ingestKey.isEmpty ? null : ingestKey,
         privacyMode: mode,
         deviceClass: DeviceClass.phone,
+        preConsentCollection: PreConsentCollection.none,
         debug: ingestKey.isEmpty || appId.contains('YOUR_APP_ID'),
         cohortIdentifier:
             mode == PrivacyMode.cohort && cohortIdentifier.isNotEmpty
@@ -63,7 +65,7 @@ class _ExampleAppState extends State<ExampleApp> {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'Periscopiq Flutter sample',
+        title: 'PeriscopIQ Flutter sample',
         navigatorObservers: [
           PeriscopiqRouteObserver(
             client: analytics,
@@ -75,7 +77,7 @@ class _ExampleAppState extends State<ExampleApp> {
         ],
         routes: {
           '/': (_) => Scaffold(
-                appBar: AppBar(title: const Text('Periscopiq Flutter sample')),
+                appBar: AppBar(title: const Text('PeriscopIQ Flutter sample')),
                 body: Padding(
                   padding: const EdgeInsets.all(24),
                   child: Column(
@@ -98,6 +100,7 @@ class _ExampleAppState extends State<ExampleApp> {
                           setState(() {
                             mode = value;
                             recorded = 0;
+                            collectionEnabled = false;
                             _configure();
                           });
                         },
@@ -109,6 +112,17 @@ class _ExampleAppState extends State<ExampleApp> {
                       ),
                       const SizedBox(height: 12),
                       Text('Recorded sample actions: $recorded'),
+                      FilledButton(
+                        onPressed: () {
+                          analytics.enableCollection();
+                          setState(() => collectionEnabled = true);
+                        },
+                        child: Text(
+                          collectionEnabled
+                              ? 'Collection enabled'
+                              : 'Enable collection after consent',
+                        ),
+                      ),
                       FilledButton(
                         onPressed: () {
                           analytics.event('checkout_completed');

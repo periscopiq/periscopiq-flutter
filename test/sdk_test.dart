@@ -1,10 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:periscopiq_flutter/periscopiq_flutter.dart';
 
-import '../lib/src/context.dart' show normalizeDeviceLocale;
+import '../lib/src/context.dart' show normalizeDeviceLocale, normalizeLocaleTag;
 import '../lib/src/sha256.dart';
 
 void main() {
@@ -151,6 +152,26 @@ void main() {
       expect(client.pendingEventCount, 0);
     });
 
+    test('opt-out invalidates in-flight retries before a later opt-in',
+        () async {
+      final response = Completer<TransportResponse>();
+      transport.pendingResponse = response;
+      client.event('before_opt_out');
+      final firstFlush = client.flush();
+      expect(transport.requests, hasLength(1));
+
+      client.optOut();
+      client.optIn();
+      client.event('after_opt_in');
+      final secondFlush = client.flush();
+      response.complete(const TransportResponse(503));
+      await Future.wait([firstFlush, secondFlush]);
+
+      expect(transport.requests, hasLength(2));
+      expect(transport.requests.first.body, contains('before_opt_out'));
+      expect(transport.requests.last.body, contains('after_opt_in'));
+    });
+
     test(
       'keeps cohort variant assignments stable and emits one exposure',
       () async {
@@ -179,9 +200,9 @@ void main() {
       },
     );
 
-    test('uses the 429 Retry-After window before retrying', () async {
+    test('uses the bounded 429 Retry-After window before retrying', () async {
       transport.responses.addAll([
-        const TransportResponse(429, {'retry-after': '2'}),
+        const TransportResponse(429, {'retry-after': '999999'}),
         const TransportResponse(202),
       ]);
       final delays = <Duration>[];
@@ -195,7 +216,7 @@ void main() {
       )..configure(_options());
       client.event('rate_limited');
       await client.flush();
-      expect(delays, [const Duration(seconds: 2)]);
+      expect(delays, [const Duration(seconds: 30)]);
       expect(transport.requests, hasLength(2));
     });
 
@@ -212,11 +233,65 @@ void main() {
       );
     });
 
+    test('stops buffering and clears queued batches after unauthorized',
+        () async {
+      transport.responses.add(const TransportResponse(401));
+      client.event('unauthorized');
+      await client.flush();
+      client.event('after_unauthorized');
+      await client.flush();
+
+      expect(transport.requests, hasLength(1));
+      expect(client.pendingEventCount, 0);
+    });
+
+    test('contains transport errors and drops after bounded retries', () async {
+      transport.failure = StateError('transport failure');
+      client.event('transport_error');
+
+      await expectLater(client.flush(), completes);
+
+      expect(transport.requests, hasLength(5));
+      expect(client.pendingEventCount, 0);
+    });
+
+    test('contains errors thrown by diagnostic callbacks', () {
+      client.dispose();
+      client = Periscopiq(
+        transport: transport,
+        onDiagnostic: (_) => throw StateError('diagnostic failure'),
+      )..configure(_options(debug: true));
+
+      expect(() => client.view('InvalidName'), returnsNormally);
+      expect(client.pendingEventCount, 0);
+    });
+
     test('rejects malformed calls instead of adding them to the buffer', () {
       client.view('InvalidName');
       client.value('checkout_total', 16777216);
       client.event('app.unauthorized');
       expect(client.pendingEventCount, 0);
+    });
+
+    test('bounds cohort identifiers before hashing', () {
+      client.configure(
+        _options(
+          privacyMode: PrivacyMode.cohort,
+          cohortIdentifier: 'cohort-a',
+        ),
+      );
+
+      expect(() => client.setUserIdentifier(''), throwsArgumentError);
+      expect(
+        () => client.setUserIdentifier(List.filled(257, 'x').join()),
+        throwsArgumentError,
+      );
+      expect(
+        () => client.configure(
+          _options(privacyMode: PrivacyMode.cohort, cohortIdentifier: ''),
+        ),
+        throwsArgumentError,
+      );
     });
 
     test('does not send in capture-only debug mode', () async {
@@ -309,28 +384,46 @@ void main() {
     );
 
     test(
-      'device locale is reduced to a language and optional alpha region',
+      'device locale normalization preserves script and alpha region',
       () {
         expect(
           normalizeDeviceLocale(
             const Locale.fromSubtags(
-              languageCode: 'en',
-              scriptCode: 'Latn',
-              countryCode: 'US',
+              languageCode: 'zh',
+              scriptCode: 'Hant',
+              countryCode: 'TW',
             ),
           ),
-          'en-US',
+          'zh-Hant-TW',
+        );
+        expect(
+          normalizeDeviceLocale(const Locale.fromSubtags(
+            languageCode: 'es',
+            scriptCode: 'Latn',
+            countryCode: '419',
+          )),
+          'es-Latn',
         );
         expect(
           normalizeDeviceLocale(
-            const Locale.fromSubtags(languageCode: 'es', countryCode: '419'),
-          ),
+              const Locale.fromSubtags(languageCode: 'sr', scriptCode: 'Cyrl')),
+          'sr-Cyrl',
+        );
+        expect(
+          normalizeDeviceLocale(const Locale.fromSubtags(
+            languageCode: 'es',
+            countryCode: '419',
+          )),
           'es',
         );
         expect(
           normalizeDeviceLocale(const Locale.fromSubtags(languageCode: 'x')),
           'und',
         );
+        expect(normalizeLocaleTag('ZH-hANT-tw'), 'zh-Hant-TW');
+        expect(normalizeLocaleTag('es-419'), 'es');
+        expect(
+            () => normalizeLocaleTag('en-Latn-US-extra'), throwsArgumentError);
       },
     );
 
@@ -405,6 +498,8 @@ class _RecordedRequest {
 class _MockTransport implements IngestTransport {
   final requests = <_RecordedRequest>[];
   final responses = <TransportResponse>[];
+  Object? failure;
+  Completer<TransportResponse>? pendingResponse;
 
   @override
   Future<TransportResponse> post(
@@ -413,6 +508,13 @@ class _MockTransport implements IngestTransport {
     required String body,
   }) async {
     requests.add(_RecordedRequest(uri, headers, body));
+    final error = failure;
+    if (error != null) Error.throwWithStackTrace(error, StackTrace.current);
+    final pending = pendingResponse;
+    if (pending != null) {
+      pendingResponse = null;
+      return pending.future;
+    }
     return responses.isEmpty
         ? const TransportResponse(202)
         : responses.removeAt(0);
