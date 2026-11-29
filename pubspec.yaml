@@ -1,0 +1,21 @@
+name: periscopiq_flutter
+description: Privacy-first product analytics for Flutter apps on iOS, Android, and web.
+version: 0.1.0
+homepage: https://github.com/periscopiq/periscopiq-flutter
+repository: https://github.com/periscopiq/periscopiq-flutter
+issue_tracker: https://github.com/periscopiq/periscopiq-flutter/issues
+topics:
+  - analytics
+  - privacy
+  - product-analytics
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+  flutter: ">=3.19.0"
+dependencies:
+  flutter:
+    sdk: flutter
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: false
