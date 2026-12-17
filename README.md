@@ -76,3 +76,17 @@ PeriscopIQ monorepo in `conformance/`. It makes no network requests.
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+## Collection controls and migration
+
+With `PreConsentCollection.none`, restoring the host preference via `optIn()`
+does not authorize collection. Call `enableCollection()` only after the host
+approves this purpose. Either call can come first. While opted out, enabling
+collection alone has no effect on sending. The host still owns any persisted
+preference.
+
+Opting out discards pending events, experiments and session state. In Cohort
+mode supply the approved source again via `setUserIdentifier` after both gates
+open. Data collected before withdrawal is never replayed. A request already
+handed to the operating system may finish. Its result cannot trigger retries or
+stop a newer configuration.

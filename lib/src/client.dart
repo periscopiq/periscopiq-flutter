@@ -181,6 +181,13 @@ class Periscopiq with WidgetsBindingObserver {
   bool _optedOut = false;
   bool _stopped = false;
   bool _collectionEnabled = true;
+  bool _foreground = true;
+  bool get _canCollect =>
+      _collectionEnabled &&
+      !_optedOut &&
+      !_stopped &&
+      (_options?.privacyMode != PrivacyMode.cohort ||
+          _cohortIdentifier != null);
 
   int get pendingEventCount =>
       _buffer.length +
@@ -191,7 +198,7 @@ class Periscopiq with WidgetsBindingObserver {
 
   void configure(AnalyticsOptions options) {
     _validateOptions(options);
-    _generation++;
+    _invalidateDelivery();
     _detachLifecycle();
     _buffer.clear();
     _queue.clear();
@@ -212,7 +219,7 @@ class Periscopiq with WidgetsBindingObserver {
     _collectionEnabled =
         options.preConsentCollection == PreConsentCollection.anonymous;
     _session = null;
-    if (_collectionEnabled) _startSession();
+    if (_collectionEnabled && _foreground) _startSession();
     WidgetsBinding.instance.addObserver(this);
     _flushTimer = Timer.periodic(
       Duration(seconds: options.flushIntervalSeconds),
@@ -291,6 +298,7 @@ class Periscopiq with WidgetsBindingObserver {
     if (options.privacyMode != PrivacyMode.cohort) {
       throw StateError('setUserIdentifier is available only in Cohort mode.');
     }
+    if (!_collectionEnabled || _optedOut || _stopped) return;
     if (identifier != null) _validateCohortIdentifier(identifier);
     _cohortIdentifier =
         identifier ?? '${_context!.platform.name}:${options.appVersion}';
@@ -327,7 +335,7 @@ class Periscopiq with WidgetsBindingObserver {
   }
 
   void info(String name, Object value, {int? ts}) {
-    if (!_collectionEnabled || _optedOut || _stopped) return;
+    if (!_canCollect) return;
     final session = _session;
     final validValue = value is bool ||
         (value is String &&
@@ -357,7 +365,7 @@ class Periscopiq with WidgetsBindingObserver {
         )) {
       throw ArgumentError('Invalid experiment key or variants.');
     }
-    if (!_collectionEnabled || _optedOut || _stopped) {
+    if (!_canCollect) {
       return _randomVariant(variants);
     }
     final previous = _variants[experimentKey];
@@ -418,10 +426,12 @@ class Periscopiq with WidgetsBindingObserver {
     bool allowReserved = false,
   }) {
     _requireOptions();
-    if (!_collectionEnabled || _optedOut || _stopped) return null;
+    if (!_canCollect) return null;
+    final generation = _generation;
+    final params = Map<String, Object>.from(options.params);
     if (!RegExp(_namePattern).hasMatch(name) ||
         (name.startsWith('app.') && !allowReserved) ||
-        !_validParams(options.params)) {
+        !_validParams(params)) {
       _diagnose('invalid_event');
       return null;
     }
@@ -430,13 +440,13 @@ class Periscopiq with WidgetsBindingObserver {
       _diagnose('invalid_timestamp');
       return null;
     }
+    if (generation != _generation) return null;
     _markActivity(type);
     return {
       'type': type,
       'name': name,
       'ts': ts,
-      if (options.params.isNotEmpty)
-        'params': Map<String, Object>.from(options.params),
+      if (params.isNotEmpty) 'params': params,
       if (_requireOptions().privacyMode == PrivacyMode.cohort)
         'cohortHash': _cohortHash(),
     };
@@ -472,7 +482,7 @@ class Periscopiq with WidgetsBindingObserver {
 
   void _appendEvent(Map<String, Object?> event) {
     final options = _requireOptions();
-    if (!_collectionEnabled || _optedOut || _stopped) return;
+    if (!_canCollect) return;
     _buffer.add(event);
     final maxBuffered = options.batchSize * _maxQueueBatches;
     if (_buffer.length > maxBuffered) {
@@ -484,18 +494,15 @@ class Periscopiq with WidgetsBindingObserver {
 
   Future<void> flush() async {
     final options = _options;
-    if (options == null ||
-        !_collectionEnabled ||
-        _optedOut ||
-        _stopped ||
-        options.debug) {
+    if (options == null || !_canCollect || options.debug) {
       return;
     }
+    final generation = _generation;
     _enqueueBufferedEvents();
     final current = _draining;
     if (current != null) {
       await current;
-      if (_queue.isNotEmpty) await flush();
+      if (generation == _generation && _queue.isNotEmpty) await flush();
       return;
     }
     if (_queue.isEmpty) return;
@@ -506,7 +513,10 @@ class Periscopiq with WidgetsBindingObserver {
     } finally {
       if (identical(_draining, drain)) _draining = null;
     }
-    if (_queue.isNotEmpty && !_optedOut && !_stopped) await flush();
+    if (generation == _generation &&
+        _queue.isNotEmpty &&
+        !_optedOut &&
+        !_stopped) await flush();
   }
 
   void _enqueueBufferedEvents() {
@@ -697,9 +707,16 @@ class Periscopiq with WidgetsBindingObserver {
     }
   }
 
-  void optOut() {
+  void _invalidateDelivery() {
     _generation++;
+    // Already-started I/O may finish, but must never delay or mutate new work.
+    _draining = null;
+  }
+
+  void optOut() {
+    _invalidateDelivery();
     _optedOut = true;
+    _cohortIdentifier = null;
     _buffer.clear();
     _queue.clear();
     _variants.clear();
@@ -710,20 +727,26 @@ class Periscopiq with WidgetsBindingObserver {
 
   void optIn() {
     _optedOut = false;
-    _collectionEnabled = true;
-    if (_options != null && _session == null) _startSession();
+    _resumeIfAllowed();
   }
 
   void enableCollection() {
     _collectionEnabled = true;
-    if (!_optedOut && _session == null) _startSession();
+    _resumeIfAllowed();
+  }
+
+  void _resumeIfAllowed() {
+    if (_options != null && _canCollect && _foreground && _session == null) {
+      _startSession();
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _foreground = true;
       final wasInactive = _session == null;
-      if (wasInactive && _collectionEnabled && !_optedOut) {
+      if (wasInactive && _canCollect) {
         _startSession();
         _recordAutomatic('foreground', 'app.foreground');
       }
@@ -731,6 +754,7 @@ class Periscopiq with WidgetsBindingObserver {
     }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
+      _foreground = false;
       _finishSession();
       unawaited(flush());
     }
@@ -806,11 +830,7 @@ class Periscopiq with WidgetsBindingObserver {
     _session = null;
     _sessionTimer?.cancel();
     _sessionTimer = null;
-    if (session == null ||
-        _options == null ||
-        !_collectionEnabled ||
-        _optedOut ||
-        _stopped) {
+    if (session == null || _options == null || !_canCollect) {
       return;
     }
     final durationSeconds =
@@ -868,7 +888,7 @@ class Periscopiq with WidgetsBindingObserver {
   }
 
   void dispose() {
-    _generation++;
+    _invalidateDelivery();
     _detachLifecycle();
     _stopped = true;
     _options = null;
