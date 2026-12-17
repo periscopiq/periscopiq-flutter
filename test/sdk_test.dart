@@ -437,6 +437,9 @@ void main() {
       client.view('before_opt_out');
       client.optOut();
       client.optIn();
+      client.view('without_identifier');
+      expect(client.pendingEventCount, 0);
+      client.setUserIdentifier('approved_source');
       client.view('after_opt_in');
       client.didChangeAppLifecycleState(AppLifecycleState.paused);
       await client.flush();
