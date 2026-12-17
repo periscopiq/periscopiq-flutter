@@ -203,15 +203,35 @@ class Periscopiq with WidgetsBindingObserver {
     _buffer.clear();
     _queue.clear();
     _variants.clear();
-    _options = options;
+    // Retaining the host's whole options object would keep the original
+    // identifier alive even after logout. Keep only the delivery options.
+    _options = AnalyticsOptions(
+      appId: options.appId,
+      appVersion: options.appVersion,
+      deviceClass: options.deviceClass,
+      ingestKey: options.ingestKey,
+      privacyMode: options.privacyMode,
+      endpoint: options.endpoint,
+      environment: options.environment,
+      batchSize: options.batchSize,
+      flushIntervalSeconds: options.flushIntervalSeconds,
+      debug: options.debug,
+      testMode: options.testMode,
+      preConsentCollection: options.preConsentCollection,
+      locale: options.locale,
+      osMajor: options.osMajor,
+      clientSalt: options.clientSalt,
+      previousAppVersion: options.previousAppVersion,
+      automaticEvents: options.automaticEvents,
+    );
     _context = PlatformContext.capture(
       deviceClass: options.deviceClass,
       locale: options.locale,
       osMajor: options.osMajor,
     );
-    _cohortIdentifier = options.privacyMode == PrivacyMode.cohort
-        ? options.cohortIdentifier ??
-            '${_context!.platform.name}:${options.appVersion}'
+    _cohortIdentifier = options.privacyMode == PrivacyMode.cohort &&
+            options.preConsentCollection != PreConsentCollection.none
+        ? options.cohortIdentifier
         : null;
     _effectiveBatchSize = options.batchSize;
     _optedOut = false;
@@ -219,7 +239,7 @@ class Periscopiq with WidgetsBindingObserver {
     _collectionEnabled =
         options.preConsentCollection == PreConsentCollection.anonymous;
     _session = null;
-    if (_collectionEnabled && _foreground) _startSession();
+    if (_canCollect && _foreground) _startSession();
     WidgetsBinding.instance.addObserver(this);
     _flushTimer = Timer.periodic(
       Duration(seconds: options.flushIntervalSeconds),
@@ -260,11 +280,13 @@ class Periscopiq with WidgetsBindingObserver {
     if (options.clientSalt.length > 64) {
       throw ArgumentError.value(options.clientSalt, 'clientSalt');
     }
-    if (options.cohortIdentifier != null &&
-        options.privacyMode != PrivacyMode.cohort) {
+    if (options.privacyMode != PrivacyMode.cohort &&
+        options.cohortIdentifier != null) {
       throw ArgumentError('cohortIdentifier is available only in Cohort mode.');
     }
-    if (options.cohortIdentifier != null) {
+    if (options.privacyMode == PrivacyMode.cohort &&
+        options.preConsentCollection != PreConsentCollection.none &&
+        options.cohortIdentifier != null) {
       _validateCohortIdentifier(options.cohortIdentifier!);
     }
     if (options.previousAppVersion != null &&
@@ -280,7 +302,7 @@ class Periscopiq with WidgetsBindingObserver {
   }
 
   void _validateCohortIdentifier(String identifier) {
-    if (identifier.isEmpty || identifier.length > 256) {
+    if (identifier.trim().isEmpty || identifier.length > 256) {
       throw ArgumentError(
         'cohortIdentifier must be between 1 and 256 UTF-8 bytes.',
       );
@@ -300,8 +322,15 @@ class Periscopiq with WidgetsBindingObserver {
     }
     if (!_collectionEnabled || _optedOut || _stopped) return;
     if (identifier != null) _validateCohortIdentifier(identifier);
-    _cohortIdentifier =
-        identifier ?? '${_context!.platform.name}:${options.appVersion}';
+    if (identifier == _cohortIdentifier) return;
+    _invalidateDelivery();
+    _buffer.clear();
+    _queue.clear();
+    _variants.clear();
+    _sessionTimer?.cancel();
+    _session = null;
+    _cohortIdentifier = identifier;
+    _resumeIfAllowed();
   }
 
   void view(String name, [EventOptions options = const EventOptions()]) =>
@@ -426,7 +455,12 @@ class Periscopiq with WidgetsBindingObserver {
     bool allowReserved = false,
   }) {
     _requireOptions();
-    if (!_canCollect) return null;
+    if (!_canCollect) {
+      if (_collectionEnabled && !_optedOut && !_stopped) {
+        _diagnose('cohort_source_unavailable');
+      }
+      return null;
+    }
     final generation = _generation;
     final params = Map<String, Object>.from(options.params);
     if (!RegExp(_namePattern).hasMatch(name) ||
@@ -477,7 +511,7 @@ class Periscopiq with WidgetsBindingObserver {
     if (options.privacyMode != PrivacyMode.cohort) {
       throw StateError('Cohort identifiers are not used in Zero-ID mode.');
     }
-    return sha256Hex('${_cohortIdentifier ?? ''}${options.clientSalt}');
+    return sha256Hex('${_cohortIdentifier!}${options.clientSalt}');
   }
 
   void _appendEvent(Map<String, Object?> event) {

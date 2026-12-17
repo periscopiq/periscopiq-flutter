@@ -62,7 +62,6 @@ void main() {
             appVersion: '1.2.3',
             ingestKey: 'fixture-ingest-key',
             privacyMode: PrivacyMode.cohort,
-            cohortIdentifier: '000102030405060708090a0b0c0d0e0f',
             deviceClass: DeviceClass.phone,
             environment: IngestEnvironment.production,
             testMode: false,
@@ -82,6 +81,9 @@ void main() {
         expect(transport.requests, isEmpty);
 
         client.enableCollection();
+        client.view('before_source');
+        expect(client.pendingEventCount, 0);
+        client.setUserIdentifier('000102030405060708090a0b0c0d0e0f');
         client.view('after_consent');
         client.didChangeAppLifecycleState(AppLifecycleState.paused);
         await client.flush();
