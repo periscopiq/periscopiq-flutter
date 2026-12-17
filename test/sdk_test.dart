@@ -59,6 +59,43 @@ void main() {
 
     tearDown(() => client.dispose());
 
+    test('missing or replaced sources do not replay events or exposures',
+        () async {
+      const variants = [VariantDefinition('a', 1), VariantDefinition('b', 1)];
+      for (final name in ['checkout', 'purchase']) {
+        client.configure(const AnalyticsOptions(
+          appId: 'app_test12345678',
+          appVersion: '1.0.0',
+          deviceClass: DeviceClass.phone,
+          ingestKey: 'fixture',
+          privacyMode: PrivacyMode.cohort,
+        ));
+        client.event(name);
+        client.variant('preview', variants);
+        client.didChangeAppLifecycleState(AppLifecycleState.paused);
+        await client.flush();
+        expect(transport.requests, isEmpty);
+        expect(client.pendingEventCount, 0);
+      }
+      client.setUserIdentifier('first_source');
+      client.event('discarded');
+      client.variant('preview', variants);
+      client.setUserIdentifier('replacement_source');
+      client.event('accepted');
+      client.variant('preview', variants);
+      await client.flush();
+      final body = transport.requests.single.body;
+      expect(body, contains('accepted'));
+      expect(body, contains('experiment.exposure'));
+      expect(body, isNot(contains('discarded')));
+      expect(body, isNot(contains('_source')));
+      client.setUserIdentifier(null);
+      client.event('after_logout');
+      client.variant('preview', variants);
+      await client.flush();
+      expect(transport.requests, hasLength(1));
+    });
+
     test('sends a schema-shaped Zero-ID batch without an identifier', () async {
       client.view('checkout', const EventOptions(params: {'source': 'email'}));
       await client.flush();

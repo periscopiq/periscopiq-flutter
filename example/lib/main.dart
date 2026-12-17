@@ -43,10 +43,6 @@ class _ExampleAppState extends State<ExampleApp> {
         deviceClass: DeviceClass.phone,
         preConsentCollection: PreConsentCollection.none,
         debug: ingestKey.isEmpty || appId.contains('YOUR_APP_ID'),
-        cohortIdentifier:
-            mode == PrivacyMode.cohort && cohortIdentifier.isNotEmpty
-                ? cohortIdentifier
-                : null,
         automaticEvents: const {'launch': false, 'foreground': false},
       ),
     );
@@ -115,6 +111,10 @@ class _ExampleAppState extends State<ExampleApp> {
                       FilledButton(
                         onPressed: () {
                           analytics.enableCollection();
+                          if (mode == PrivacyMode.cohort &&
+                              cohortIdentifier.isNotEmpty) {
+                            analytics.setUserIdentifier(cohortIdentifier);
+                          }
                           setState(() => collectionEnabled = true);
                         },
                         child: Text(

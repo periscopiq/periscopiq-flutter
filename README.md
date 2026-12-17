@@ -90,3 +90,14 @@ mode supply the approved source again via `setUserIdentifier` after both gates
 open. Data collected before withdrawal is never replayed. A request already
 handed to the operating system may finish. Its result cannot trigger retries or
 stop a newer configuration.
+
+## Cohort source requirement
+
+An approved Cohort configuration needs a reviewed, app-scoped source. Without one,
+events and sessions are discarded. Debug diagnostics report `cohort_source_unavailable`.
+Variant calls may return a local random choice but never assign or record an exposure.
+With strict collection, call `setUserIdentifier` after enabling collection and restoring
+the host preference. Do not pass an identifier in advance. Replacement, withdrawal or
+`setUserIdentifier(null)` discards pending work and assignment state. No history is replayed.
+Earlier versions using a shared platform and version source can undercount installations
+and join unrelated actions in historical reports.
